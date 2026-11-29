@@ -469,11 +469,72 @@ function quietSandboxTerminated(): Promise<never> {
     return failed;
 }
 
+export type SandboxCallbackDiagnosticCategory =
+    | 'event'
+    | 'ui'
+    | 'provider'
+    | 'pipeline'
+    | 'observer'
+    | 'channel'
+    | 'unload'
+    | 'other'
+
+export type SandboxCallbackCreateCounts = Record<SandboxCallbackDiagnosticCategory, number>
+
+function emptySandboxCallbackCreateCounts(): SandboxCallbackCreateCounts {
+    return {
+        event: 0,
+        ui: 0,
+        provider: 0,
+        pipeline: 0,
+        observer: 0,
+        channel: 0,
+        unload: 0,
+        other: 0,
+    }
+}
+
+export function callbackDiagnosticCategory(
+    type: 'CALL_ROOT' | 'CALL_INSTANCE',
+    method?: string,
+): SandboxCallbackDiagnosticCategory {
+    if (type === 'CALL_INSTANCE') {
+        return method === 'addEventListener' ? 'event' : 'other'
+    }
+
+    switch (method) {
+        case 'registerSetting':
+        case 'registerButton':
+            return 'ui'
+        case 'addProvider':
+            return 'provider'
+        case 'addTTSPreprocessor':
+        case 'addTTSPostprocessor':
+        case 'addRisuScriptHandler':
+        case 'removeRisuScriptHandler':
+        case 'addRisuReplacer':
+        case 'removeRisuReplacer':
+        case 'addRisuChatListener':
+        case 'removeRisuChatListener':
+        case 'registerBodyIntercepter':
+            return 'pipeline'
+        case 'createMutationObserver':
+            return 'observer'
+        case 'addPluginChannelListener':
+            return 'channel'
+        case 'onUnload':
+            return 'unload'
+        default:
+            return 'other'
+    }
+}
+
 export type SandboxHostDiagnosticSnapshot = {
     iframeConnected: boolean;
     remoteInstances: number;
     abortControllers: number;
     callbackWrappers: number;
+    callbackWrapperCreates: SandboxCallbackCreateCounts;
     pendingCallbacks: number;
     activeStreams: number;
     terminated: boolean;
@@ -492,6 +553,7 @@ export class SandboxHost {
     private abortControllers = new Map<string, AbortController>();
     private messageHandlerRef: ((event: MessageEvent) => void) | null = null;
     private callbackWrapperCache = new Map<string, Function>();
+    private callbackWrapperCreateCounts = emptySandboxCallbackCreateCounts();
 
     private pendingCallbacks = new Map<string, { resolve: Function, reject: Function, call?: Promise<unknown> }>();
     private terminated = false;
@@ -511,6 +573,7 @@ export class SandboxHost {
             remoteInstances: this.instanceRegistry.size,
             abortControllers: this.abortControllers.size,
             callbackWrappers: this.callbackWrapperCache.size,
+            callbackWrapperCreates: { ...this.callbackWrapperCreateCounts },
             pendingCallbacks: this.pendingCallbacks.size,
             activeStreams: this.activeStreamCleanups.size,
             terminated: this.terminated,
@@ -612,7 +675,11 @@ export class SandboxHost {
     }
 
 
-    private deserializeArgs(args: any[], usedAbortIds?: string[]) {
+    private deserializeArgs(
+        args: any[],
+        usedAbortIds?: string[],
+        callbackCategory: SandboxCallbackDiagnosticCategory = 'other',
+    ) {
         return args.map(arg => {
             if (arg && arg.__type === 'CALLBACK_REF') {
                 const cbRef = arg as CallbackRef;
@@ -666,6 +733,7 @@ export class SandboxHost {
                     return call;
                 };
                 this.callbackWrapperCache.set(cbRef.id, wrapper);
+                this.callbackWrapperCreateCounts[callbackCategory]++;
                 return wrapper;
             }
             if (arg && arg.__type === 'REMOTE_REF') {
@@ -913,7 +981,8 @@ export class SandboxHost {
 
                 try {
 
-                    const args = this.deserializeArgs(data.args || [], usedAbortIds);
+                    const callbackCategory = callbackDiagnosticCategory(data.type, data.method);
+                    const args = this.deserializeArgs(data.args || [], usedAbortIds, callbackCategory);
                     let result: any;
 
 

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { SandboxHost } from './factory'
+import { callbackDiagnosticCategory, SandboxHost } from './factory'
 
 // collectTransferables() checks `instanceof ImageBitmap`, which happy-dom lacks.
 if (typeof ImageBitmap === 'undefined') vi.stubGlobal('ImageBitmap', class {})
@@ -23,6 +23,21 @@ afterEach(() => {
     unhandled.length = 0
 })
 
+describe('callbackDiagnosticCategory', () => {
+    test('maps only fixed API categories and collapses unknown methods to other', () => {
+        expect(callbackDiagnosticCategory('CALL_INSTANCE', 'addEventListener')).toBe('event')
+        expect(callbackDiagnosticCategory('CALL_INSTANCE', 'removeEventListener')).toBe('other')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'registerSetting')).toBe('ui')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'registerButton')).toBe('ui')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'addProvider')).toBe('provider')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'addRisuChatListener')).toBe('pipeline')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'createMutationObserver')).toBe('observer')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'addPluginChannelListener')).toBe('channel')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'onUnload')).toBe('unload')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'callerControlledUnknownMethod')).toBe('other')
+    })
+})
+
 describe('SandboxHost.terminate', () => {
 
     test('reports bounded diagnostic counts without payload data', () => {
@@ -39,11 +54,45 @@ describe('SandboxHost.terminate', () => {
             remoteInstances: 1,
             abortControllers: 1,
             callbackWrappers: 1,
+            callbackWrapperCreates: {
+                event: 0,
+                ui: 0,
+                provider: 0,
+                pipeline: 0,
+                observer: 0,
+                channel: 0,
+                unload: 0,
+                other: 0,
+            },
             pendingCallbacks: 1,
             activeStreams: 1,
             terminated: false,
         })
     })
+    test('attributes only newly-created callback wrappers to bounded API categories', () => {
+        const host = new SandboxHost({})
+        ;(host as any).iframe = { isConnected: true, contentWindow: { postMessage: vi.fn() }, remove: vi.fn() }
+
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'event-1' }], [], 'event')
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'event-1' }], [], 'ui')
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'ui-1' }], [], 'ui')
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'other-1' }], [], 'other')
+
+        expect(host.getDiagnosticSnapshot()).toMatchObject({
+            callbackWrappers: 3,
+            callbackWrapperCreates: {
+                event: 1,
+                ui: 1,
+                provider: 0,
+                pipeline: 0,
+                observer: 0,
+                channel: 0,
+                unload: 0,
+                other: 1,
+            },
+        })
+    })
+
     test('rejects a callback still waiting on the iframe', async () => {
         const { host, callback, postMessage } = hostWithCallback()
         const call = callback('x')
