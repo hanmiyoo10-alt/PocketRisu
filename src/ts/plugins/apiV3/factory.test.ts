@@ -39,11 +39,45 @@ describe('SandboxHost.terminate', () => {
             remoteInstances: 1,
             abortControllers: 1,
             callbackWrappers: 1,
+            callbackWrapperCreates: {
+                event: 0,
+                ui: 0,
+                provider: 0,
+                pipeline: 0,
+                observer: 0,
+                channel: 0,
+                unload: 0,
+                other: 0,
+            },
             pendingCallbacks: 1,
             activeStreams: 1,
             terminated: false,
         })
     })
+    test('attributes only newly-created callback wrappers to bounded API categories', () => {
+        const host = new SandboxHost({})
+        ;(host as any).iframe = { isConnected: true, contentWindow: { postMessage: vi.fn() }, remove: vi.fn() }
+
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'event-1' }], [], 'event')
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'event-1' }], [], 'ui')
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'ui-1' }], [], 'ui')
+        ;(host as any).deserializeArgs([{ __type: 'CALLBACK_REF', id: 'other-1' }], [], 'other')
+
+        expect(host.getDiagnosticSnapshot()).toMatchObject({
+            callbackWrappers: 3,
+            callbackWrapperCreates: {
+                event: 1,
+                ui: 1,
+                provider: 0,
+                pipeline: 0,
+                observer: 0,
+                channel: 0,
+                unload: 0,
+                other: 1,
+            },
+        })
+    })
+
     test('rejects a callback still waiting on the iframe', async () => {
         const { host, callback, postMessage } = hostWithCallback()
         const call = callback('x')
