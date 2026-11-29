@@ -494,7 +494,7 @@ function emptySandboxCallbackCreateCounts(): SandboxCallbackCreateCounts {
     }
 }
 
-function callbackDiagnosticCategory(
+export function callbackDiagnosticCategory(
     type: 'CALL_ROOT' | 'CALL_INSTANCE',
     method?: string,
 ): SandboxCallbackDiagnosticCategory {

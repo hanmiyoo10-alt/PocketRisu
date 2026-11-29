@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, test, vi } from 'vitest'
-import { SandboxHost } from './factory'
+import { callbackDiagnosticCategory, SandboxHost } from './factory'
 
 // collectTransferables() checks `instanceof ImageBitmap`, which happy-dom lacks.
 if (typeof ImageBitmap === 'undefined') vi.stubGlobal('ImageBitmap', class {})
@@ -21,6 +21,21 @@ const onUnhandled = (reason: unknown) => { unhandled.push(reason) }
 afterEach(() => {
     process.off('unhandledRejection', onUnhandled)
     unhandled.length = 0
+})
+
+describe('callbackDiagnosticCategory', () => {
+    test('maps only fixed API categories and collapses unknown methods to other', () => {
+        expect(callbackDiagnosticCategory('CALL_INSTANCE', 'addEventListener')).toBe('event')
+        expect(callbackDiagnosticCategory('CALL_INSTANCE', 'removeEventListener')).toBe('other')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'registerSetting')).toBe('ui')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'registerButton')).toBe('ui')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'addProvider')).toBe('provider')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'addRisuChatListener')).toBe('pipeline')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'createMutationObserver')).toBe('observer')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'addPluginChannelListener')).toBe('channel')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'onUnload')).toBe('unload')
+        expect(callbackDiagnosticCategory('CALL_ROOT', 'callerControlledUnknownMethod')).toBe('other')
+    })
 })
 
 describe('SandboxHost.terminate', () => {
