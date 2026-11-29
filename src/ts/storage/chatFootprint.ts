@@ -6,6 +6,9 @@ export type ChatFootprintSample = {
     sampledAt: number
 }
 
+export const CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS = 60_000
+export const CHAT_FOOTPRINT_MAX_ENTRIES = 64
+
 const samples = new Map<string, ChatFootprintSample>()
 function footprintKey(chaId: string, chatId: string): string {
     return `${chaId}\u0000${chatId}`
@@ -48,11 +51,18 @@ export function recordChatFootprint(
     sample: ChatFootprintSample,
 ): void {
     if (!chaId || !chatId) return
-    samples.set(footprintKey(chaId, chatId), {
+    const key = footprintKey(chaId, chatId)
+    samples.delete(key)
+    samples.set(key, {
         canonicalBytes: Math.max(0, Math.round(sample.canonicalBytes)),
         messageCount: Math.max(0, Math.round(sample.messageCount)),
         sampledAt: Math.max(0, Math.round(sample.sampledAt)),
     })
+    while (samples.size > CHAT_FOOTPRINT_MAX_ENTRIES) {
+        const oldest = samples.keys().next().value as string | undefined
+        if (oldest === undefined) break
+        samples.delete(oldest)
+    }
 }
 
 export function getChatFootprint(chaId: string, chatId: string): ChatFootprintSample | null {

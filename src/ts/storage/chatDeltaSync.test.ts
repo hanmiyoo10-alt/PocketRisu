@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { CACHE_MIN_MESSAGES, createChatDeltaSync, type ChatCopyStore, type ChatDeltaTransport } from './chatDeltaSync'
 import { canon, messageFingerprints, prefixFingerprint } from './chatFingerprint'
-import { getChatFootprint, resetChatFootprintsForTest } from './chatFootprint'
+import { CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS, getChatFootprint, resetChatFootprintsForTest } from './chatFootprint'
 
 const msg = (i: number, data = `message ${i}`) => ({ role: (i % 2 ? 'char' : 'user') as 'char' | 'user', data, chatId: `m${i}`, time: i })
 const chatOf = (n: number, extra: Record<string, unknown> = {}) => ({ id: 'chat', name: 'Chat', note: '', localLore: [], fmIndex: -1, message: Array.from({ length: n }, (_, i) => msg(i)), ...extra }) as any
@@ -103,6 +103,30 @@ describe('chat delta sync — saving', () => {
         expect(Object.keys(sample!)).toEqual(['canonicalBytes', 'messageCount', 'sampledAt'])
         expect(JSON.stringify(sample)).not.toContain('char-secret')
         expect(JSON.stringify(sample)).not.toContain('chat-secret')
+    })
+
+    test('throttles exact footprint sampling while ordinary saves still proceed', async () => {
+        const { sync, chat } = await opened()
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+        try {
+            await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+            const first = getChatFootprint('char-secret', 'chat-secret')
+            expect(first?.sampledAt).toBe(1_000_000)
+
+            chat.message.push(msg(60, 'within window'))
+            now.mockReturnValue(1_000_000 + CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS - 1)
+            await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+            const throttled = getChatFootprint('char-secret', 'chat-secret')
+            expect(throttled).toEqual(first)
+
+            now.mockReturnValue(1_000_000 + CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS)
+            await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+            const refreshed = getChatFootprint('char-secret', 'chat-secret')
+            expect(refreshed?.sampledAt).toBe(1_000_000 + CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS)
+            expect(refreshed?.messageCount).toBe(61)
+        } finally {
+            now.mockRestore()
+        }
     })
 
     test('appended messages go out alone and the server ends up with the whole chat', async () => {

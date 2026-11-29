@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'vitest'
 import { canon, utf8ByteLength } from './chatFingerprint'
-import { canonicalChatByteLength, getChatFootprint, recordChatFootprint, resetChatFootprintsForTest } from './chatFootprint'
+import { CHAT_FOOTPRINT_MAX_ENTRIES, canonicalChatByteLength, getChatFootprint, recordChatFootprint, resetChatFootprintsForTest } from './chatFootprint'
 
 describe('chat footprint', () => {
     test('counts UTF-8 bytes without allocating encoded buffers', () => {
@@ -25,6 +25,21 @@ describe('chat footprint', () => {
 
         expect(canonicalChatByteLength(chat, messageBytes))
             .toBe(new TextEncoder().encode(canon(chat)).byteLength)
+    })
+
+    test('bounds the in-memory identity map', () => {
+        resetChatFootprintsForTest()
+        for (let i = 0; i < CHAT_FOOTPRINT_MAX_ENTRIES + 5; i++) {
+            recordChatFootprint('char', 'chat-' + i, {
+                canonicalBytes: i,
+                messageCount: i,
+                sampledAt: i,
+            })
+        }
+        expect(getChatFootprint('char', 'chat-0')).toBeNull()
+        expect(getChatFootprint('char', 'chat-4')).toBeNull()
+        expect(getChatFootprint('char', 'chat-5')).not.toBeNull()
+        expect(getChatFootprint('char', 'chat-' + (CHAT_FOOTPRINT_MAX_ENTRIES + 4))).not.toBeNull()
     })
 
     test('keeps identity only in the in-memory lookup key', () => {
