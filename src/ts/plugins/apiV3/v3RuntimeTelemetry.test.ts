@@ -33,7 +33,7 @@ describe('buildV3RuntimeTelemetrySnapshot', () => {
         ])
 
         expect(snapshot).toEqual({
-            version: 2,
+            version: 3,
             sequence: 7,
             event: 'visibility:hidden',
             visibility: 'hidden',
@@ -57,6 +57,12 @@ describe('buildV3RuntimeTelemetrySnapshot', () => {
             callbackWrapperHostTop3: [5, 0, 0],
             remoteInstanceHostTop3: [2, 0, 0],
             activeStreams: 1,
+            activeConversationKnown: false,
+            activeConversationCanonicalBytes: null,
+            activeConversationSampledMessages: null,
+            activeConversationCurrentMessages: null,
+            activeConversationSampleAgeMs: null,
+            activeConversationHydrated: false,
         })
     })
 
@@ -73,6 +79,33 @@ describe('buildV3RuntimeTelemetrySnapshot', () => {
         expect(snapshot.remoteInstanceHostTop3).toEqual([1000, 80, 7])
     })
 
+    test('includes only numeric/boolean active-conversation footprint fields', () => {
+        const snapshot = buildV3RuntimeTelemetrySnapshot(
+            9,
+            'visibility:hidden',
+            'hidden',
+            [],
+            {
+                known: true,
+                canonicalBytes: 32_400_110,
+                sampledMessages: 4_570,
+                currentMessages: 4_571,
+                sampleAgeMs: 12_345,
+                hydrated: true,
+            },
+        )
+
+        expect(snapshot).toMatchObject({
+            version: 3,
+            activeConversationKnown: true,
+            activeConversationCanonicalBytes: 32_400_110,
+            activeConversationSampledMessages: 4_570,
+            activeConversationCurrentMessages: 4_571,
+            activeConversationSampleAgeMs: 12_345,
+            activeConversationHydrated: true,
+        })
+    })
+
     test('uses a unique dedupe key for every lifecycle snapshot', () => {
         expect(v3RuntimeTelemetryLogMessage(1, 'visibility:hidden')).not.toBe(
             v3RuntimeTelemetryLogMessage(2, 'visibility:hidden'),
@@ -82,10 +115,21 @@ describe('buildV3RuntimeTelemetrySnapshot', () => {
         )
     })
 
-    test('contains no plugin identity or source fields', () => {
-        const encoded = JSON.stringify(buildV3RuntimeTelemetrySnapshot(1, 'load-complete', 'visible', [
-            { scriptChars: 42, host: host() },
-        ]))
-        expect(encoded).not.toMatch(/plugin|name|scriptText|storage|prompt|chat/i)
+    test('contains no plugin or conversation identity/content fields', () => {
+        const encoded = JSON.stringify(buildV3RuntimeTelemetrySnapshot(
+            1,
+            'load-complete',
+            'visible',
+            [{ scriptChars: 42, host: host() }],
+            {
+                known: true,
+                canonicalBytes: 1234,
+                sampledMessages: 12,
+                currentMessages: 12,
+                sampleAgeMs: 5,
+                hydrated: true,
+            },
+        ))
+        expect(encoded).not.toMatch(/plugin|name|scriptText|storage|prompt|chatId|chaId|messageText|content/i)
     })
 })

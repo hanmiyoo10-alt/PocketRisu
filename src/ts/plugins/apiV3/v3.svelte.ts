@@ -5,6 +5,7 @@ import { addLog } from "src/ts/log";
 import { getCurrentChat, getDatabase, normalizeChat } from "src/ts/storage/database.svelte";
 import { resolveClassicModelId } from "src/ts/process/request/modelPresetBinding";
 import { fetchChatFromServer, saveChatToServer } from "src/ts/storage/chatStorage";
+import { getChatFootprint } from "src/ts/storage/chatFootprint";
 import { SafeLocalPluginStorage, tagWhitelist } from "../pluginSafeClass";
 import { recordOwner, removeOwner, clearOwners } from "../pluginStorageMeta";
 import * as pluginStorageStore from "../pluginStorageStore";
@@ -1656,6 +1657,24 @@ const v3PluginInstances: V3PluginInstance[] = [];
 let v3RuntimeTelemetryInstalled = false;
 let v3RuntimeTelemetrySequence = 0;
 
+function activeConversationFootprintTelemetry() {
+    const selected = get(selectedCharID)
+    const char = DBState.db?.characters?.[selected]
+    const chat = char?.chats?.[char?.chatPage]
+    const hydrated = !!chat && chat._placeholder !== true
+    const currentMessages = hydrated && Array.isArray(chat?.message) ? chat.message.length : null
+    const sample = char?.chaId && chat?.id ? getChatFootprint(char.chaId, chat.id) : null
+
+    return {
+        known: sample !== null,
+        canonicalBytes: sample?.canonicalBytes ?? null,
+        sampledMessages: sample?.messageCount ?? null,
+        currentMessages,
+        sampleAgeMs: sample ? Math.max(0, Date.now() - sample.sampledAt) : null,
+        hydrated,
+    }
+}
+
 function recordV3RuntimeTelemetry(event: string) {
     if (typeof document === 'undefined') return;
     const sequence = ++v3RuntimeTelemetrySequence;
@@ -1667,6 +1686,7 @@ function recordV3RuntimeTelemetry(event: string) {
             scriptChars: instance.scriptChars,
             host: instance.host.getDiagnosticSnapshot(),
         })),
+        activeConversationFootprintTelemetry(),
     );
     addLog({
         level: 'info',
