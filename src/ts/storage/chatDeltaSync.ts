@@ -1,5 +1,6 @@
 import type { Chat } from './database.svelte'
-import { messageFingerprints, prefixFingerprint } from './chatFingerprint'
+import { messageFingerprints, messageFingerprintsWithCanonicalBytes, prefixFingerprint } from './chatFingerprint'
+import { canonicalChatByteLength, recordChatFootprint } from './chatFootprint'
 
 // Chat delta sync — transfer only what changed for long chats.
 //
@@ -112,7 +113,13 @@ export function createChatDeltaSync(transport: ChatDeltaTransport, copies: ChatC
         // Fingerprints, delta body and encoding are all taken synchronously
         // below, so they describe the same chat content even if it keeps
         // changing (streaming) while the request is in flight.
-        const fingerprints = messageFingerprints(messages)
+        const metrics = messageFingerprintsWithCanonicalBytes(messages)
+        const fingerprints = metrics.fingerprints
+        recordChatFootprint(chaId, chatId, {
+            canonicalBytes: canonicalChatByteLength(chat, metrics.canonicalBytes),
+            messageCount: messages.length,
+            sampledAt: Date.now(),
+        })
         const known = serverFingerprints.get(key)
         let shared = 0
         if (known) {
