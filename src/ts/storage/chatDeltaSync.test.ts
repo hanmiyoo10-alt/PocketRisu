@@ -1,6 +1,7 @@
-import { describe, expect, test, vi } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 import { CACHE_MIN_MESSAGES, createChatDeltaSync, type ChatCopyStore, type ChatDeltaTransport } from './chatDeltaSync'
-import { messageFingerprints, prefixFingerprint } from './chatFingerprint'
+import { canon, messageFingerprints, prefixFingerprint } from './chatFingerprint'
+import { CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS, getChatFootprint, resetChatFootprintsForTest } from './chatFootprint'
 
 const msg = (i: number, data = `message ${i}`) => ({ role: (i % 2 ? 'char' : 'user') as 'char' | 'user', data, chatId: `m${i}`, time: i })
 const chatOf = (n: number, extra: Record<string, unknown> = {}) => ({ id: 'chat', name: 'Chat', note: '', localLore: [], fmIndex: -1, message: Array.from({ length: n }, (_, i) => msg(i)), ...extra }) as any
@@ -34,6 +35,10 @@ function memoryCopies(): ChatCopyStore & { map: Map<string, any> } {
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 0))
+
+beforeEach(() => {
+    resetChatFootprintsForTest()
+})
 
 describe('chat delta sync — loading', () => {
     test('first open fetches the whole chat and keeps a copy of long chats', async () => {
@@ -85,6 +90,44 @@ describe('chat delta sync — saving', () => {
         return { server, sync, chat: structuredClone(chat)! }
     }
     const lastSave = (server: ReturnType<typeof fakeServer>) => (server.transport.saveChatContentDelta as any).mock.calls.at(-1)
+
+    test('records identity-free canonical footprint while reusing save traversal', async () => {
+        const { sync, chat } = await opened()
+        chat.message.push(msg(60, '한글 footprint'))
+        await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+
+        const sample = getChatFootprint('char-secret', 'chat-secret')
+        expect(sample).not.toBeNull()
+        expect(sample!.messageCount).toBe(61)
+        expect(sample!.canonicalBytes).toBe(new TextEncoder().encode(canon(chat)).byteLength)
+        expect(Object.keys(sample!)).toEqual(['canonicalBytes', 'messageCount', 'sampledAt'])
+        expect(JSON.stringify(sample)).not.toContain('char-secret')
+        expect(JSON.stringify(sample)).not.toContain('chat-secret')
+    })
+
+    test('throttles exact footprint sampling while ordinary saves still proceed', async () => {
+        const { sync, chat } = await opened()
+        const now = vi.spyOn(Date, 'now').mockReturnValue(1_000_000)
+        try {
+            await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+            const first = getChatFootprint('char-secret', 'chat-secret')
+            expect(first?.sampledAt).toBe(1_000_000)
+
+            chat.message.push(msg(60, 'within window'))
+            now.mockReturnValue(1_000_000 + CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS - 1)
+            await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+            const throttled = getChatFootprint('char-secret', 'chat-secret')
+            expect(throttled).toEqual(first)
+
+            now.mockReturnValue(1_000_000 + CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS)
+            await sync.saveChat('char-secret', 0, 'chat-secret', chat)
+            const refreshed = getChatFootprint('char-secret', 'chat-secret')
+            expect(refreshed?.sampledAt).toBe(1_000_000 + CHAT_FOOTPRINT_MIN_SAMPLE_INTERVAL_MS)
+            expect(refreshed?.messageCount).toBe(61)
+        } finally {
+            now.mockRestore()
+        }
+    })
 
     test('appended messages go out alone and the server ends up with the whole chat', async () => {
         const { server, sync, chat } = await opened()

@@ -5,8 +5,17 @@ export type V3RuntimeTelemetryInput = {
     host: SandboxHostDiagnosticSnapshot
 }
 
+export type ActiveConversationFootprintTelemetry = {
+    known: boolean
+    canonicalBytes: number | null
+    sampledMessages: number | null
+    currentMessages: number | null
+    sampleAgeMs: number | null
+    hydrated: boolean
+}
+
 export type V3RuntimeTelemetrySnapshot = {
-    version: 2
+    version: 3
     sequence: number
     event: string
     visibility: string
@@ -21,6 +30,12 @@ export type V3RuntimeTelemetrySnapshot = {
     callbackWrapperHostTop3: number[]
     remoteInstanceHostTop3: number[]
     activeStreams: number
+    activeConversationKnown: boolean
+    activeConversationCanonicalBytes: number | null
+    activeConversationSampledMessages: number | null
+    activeConversationCurrentMessages: number | null
+    activeConversationSampleAgeMs: number | null
+    activeConversationHydrated: boolean
 }
 
 export function v3RuntimeTelemetryLogMessage(sequence: number, event: string): string {
@@ -32,6 +47,14 @@ export function buildV3RuntimeTelemetrySnapshot(
     event: string,
     visibility: string,
     instances: V3RuntimeTelemetryInput[],
+    activeConversation: ActiveConversationFootprintTelemetry = {
+        known: false,
+        canonicalBytes: null,
+        sampledMessages: null,
+        currentMessages: null,
+        sampleAgeMs: null,
+        hydrated: false,
+    },
 ): V3RuntimeTelemetrySnapshot {
     const total = (key: keyof SandboxHostDiagnosticSnapshot) =>
         instances.reduce((sum, instance) => sum + Number(instance.host[key] || 0), 0)
@@ -63,7 +86,7 @@ export function buildV3RuntimeTelemetrySnapshot(
     )
 
     return {
-        version: 2,
+        version: 3,
         sequence,
         event,
         visibility,
@@ -78,5 +101,11 @@ export function buildV3RuntimeTelemetrySnapshot(
         callbackWrapperHostTop3: top3('callbackWrappers'),
         remoteInstanceHostTop3: top3('remoteInstances'),
         activeStreams: total('activeStreams'),
+        activeConversationKnown: activeConversation.known === true,
+        activeConversationCanonicalBytes: activeConversation.canonicalBytes,
+        activeConversationSampledMessages: activeConversation.sampledMessages,
+        activeConversationCurrentMessages: activeConversation.currentMessages,
+        activeConversationSampleAgeMs: activeConversation.sampleAgeMs,
+        activeConversationHydrated: activeConversation.hydrated === true,
     }
 }
