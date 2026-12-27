@@ -30,7 +30,7 @@ import { isMobile } from 'src/ts/platform'
     import MainMenu from '../UI/MainMenu.svelte';
     import AssetInput from './AssetInput.svelte';
     import { scrollWithinContainer } from './scrollWithin';
-    import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, flushSaves, requestImmediateSave, trackChatForSave } from 'src/ts/globalApi.svelte';
+    import { aiLawApplies, chatFoldedState, chatFoldedStateMessageIndex, downloadFile, flushSaves, hasPendingEdits, requestImmediateSave, trackChatForSave } from 'src/ts/globalApi.svelte';
     import { runTrigger } from 'src/ts/process/triggers';
     import { v4 } from 'uuid';
     import { processMultiCommand } from 'src/ts/process/command';
@@ -113,6 +113,7 @@ import { isMobile } from 'src/ts/platform'
     const BACKGROUND_CHAT_DEHYDRATE_MIN_MESSAGES = 200
     let backgroundChatDehydrateTimer: ReturnType<typeof setTimeout> | null = null
     let backgroundChatDehydrateRun = 0
+    let activeSendOrClaimCount = 0
 
     let chatScrollStorageKey = $derived(
         draftChaId && draftChatId
@@ -466,7 +467,7 @@ import { isMobile } from 'src/ts/platform'
 
     async function dehydrateActiveChatInBackground(run: number) {
         if (run !== backgroundChatDehydrateRun) return
-        if (document.visibilityState !== 'hidden' || $doingChat) return
+        if (document.visibilityState !== 'hidden' || $doingChat || activeSendOrClaimCount > 0) return
 
         const selectedChar = $selectedCharID
         const char = DBState.db.characters[selectedChar]
@@ -488,13 +489,16 @@ import { isMobile } from 'src/ts/platform'
 
         // Hidden-page save starts globally on visibilitychange. Wait until all
         // tracked edits are durably accepted before releasing the only full
-        // in-memory copy. Any save failure leaves the chat untouched.
+        // in-memory copy. Any save failure or edit arriving during flush leaves
+        // the chat untouched.
         if (!await flushSaves()) return
+        if (hasPendingEdits()) return
 
         if (
             run !== backgroundChatDehydrateRun
             || document.visibilityState !== 'hidden'
             || $doingChat
+            || activeSendOrClaimCount > 0
             || $selectedCharID !== selectedChar
         ) {
             return
@@ -517,8 +521,6 @@ import { isMobile } from 'src/ts/platform'
                 source: 'memory-guard',
                 message: 'Background chat dehydrated',
                 description: JSON.stringify({
-                    chaId: chaId.slice(0, 8),
-                    chatId: chatId.slice(0, 8),
                     messageCount,
                 }),
             })
@@ -553,8 +555,6 @@ import { isMobile } from 'src/ts/platform'
             source: 'memory-guard',
             message: 'Background chat rehydrated',
             description: JSON.stringify({
-                chaId: char.chaId.slice(0, 8),
-                chatId: chatId.slice(0, 8),
                 messageCount: hydrated.message?.length ?? 0,
             }),
         })
@@ -774,6 +774,15 @@ import { isMobile } from 'src/ts/platform'
     }
 
     async function sendMain(continueResponse:boolean) {
+        activeSendOrClaimCount += 1
+        try {
+            return await sendMainInner(continueResponse)
+        } finally {
+            activeSendOrClaimCount -= 1
+        }
+    }
+
+    async function sendMainInner(continueResponse:boolean) {
         let selectedChar = $selectedCharID
         // Global guard on purpose: sendChat reads getCurrentChat() at request
         // time (triggers, model binding), so a second live send from another
@@ -1115,29 +1124,34 @@ import { isMobile } from 'src/ts/platform'
     // server-side CLAIM must succeed — the atomic claim is what makes the
     // re-run at-most-once across devices, tabs and reloads.
     async function resumeInterruptedSend(chatId: string) {
-        if (currentChatGenKey() !== chatId || $generationStates.has(chatId)) {
-            // Not runnable right now (selection moved / something generating)
-            // but not concluded either — restore the flag so returning to the
-            // chat can retry without waiting for another discovery pass (and
-            // without a duplicate notice).
-            markResumable(chatId)
-            return
-        }
-        const char = DBState.db.characters[$selectedCharID]
-        const chat = char?.chats?.[char.chatPage]
-        const last = chat?.message?.[chat.message.length - 1]
-        if (!last || last.role !== 'user') return        // tail changed — concluded
-        if (!await claimPendingSend(chatId)) return      // another client won (or server unreachable)
-        if (currentChatGenKey() !== chatId || $generationStates.has(chatId)) return
-        const abortController = new AbortController()
-        registerAbort(chatId, abortController)
+        activeSendOrClaimCount += 1
         try {
-            await sendChat(-1, { signal: abortController.signal })
-        } catch (error) {
-            console.error(error)
-        }
-        if(endGeneration(chatId, { controller: abortController })){
-            clearPendingSend(chatId)
+            if (currentChatGenKey() !== chatId || $generationStates.has(chatId)) {
+                // Not runnable right now (selection moved / something generating)
+                // but not concluded either — restore the flag so returning to the
+                // chat can retry without waiting for another discovery pass (and
+                // without a duplicate notice).
+                markResumable(chatId)
+                return
+            }
+            const char = DBState.db.characters[$selectedCharID]
+            const chat = char?.chats?.[char.chatPage]
+            const last = chat?.message?.[chat.message.length - 1]
+            if (!last || last.role !== 'user') return        // tail changed — concluded
+            if (!await claimPendingSend(chatId)) return      // another client won (or server unreachable)
+            if (currentChatGenKey() !== chatId || $generationStates.has(chatId)) return
+            const abortController = new AbortController()
+            registerAbort(chatId, abortController)
+            try {
+                await sendChat(-1, { signal: abortController.signal })
+            } catch (error) {
+                console.error(error)
+            }
+            if(endGeneration(chatId, { controller: abortController })){
+                clearPendingSend(chatId)
+            }
+        } finally {
+            activeSendOrClaimCount -= 1
         }
     }
 

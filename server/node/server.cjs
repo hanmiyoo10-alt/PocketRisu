@@ -786,12 +786,12 @@ async function applySnapshotToLiveDb(key) {
     try {
         const raw = kvGet(DB_BLOB_KEY);
         if (raw) {
-            const dbObj = await decodeDatabaseWithPersistentChatIds(raw, {
+            const decoded = await decodeDatabaseWithPersistentChatIds(raw, {
                 createBackup: false,
             });
-            await initChatStoreFromDisk(dbObj);
-            presetLazyStore.resetFromDb(dbObj);
-            pluginScriptLazyStore.resetFromDb(dbObj);
+            const restoredDb = await initChatStoreFromDisk(decoded);
+            presetLazyStore.resetFromDb(restoredDb);
+            pluginScriptLazyStore.resetFromDb(restoredDb);
             // Migration may have rewritten database.bin — etag must reflect
             // the post-migration bytes the next /api/read sends.
             const finalRaw = kvGet(DB_BLOB_KEY);
@@ -3803,6 +3803,18 @@ async function assertBackupDatabaseDecodable(raw) {
             'BACKUP_DATABASE_UNREADABLE'
         );
     }
+    if (Array.isArray(decoded.botPresets) && decoded.botPresets.some((p) => p && p._presetStub === true)) {
+        throw backupImportError(
+            'Backup database contains unhydrated prompt preset stubs. Your existing database was not replaced.',
+            'BACKUP_DATABASE_CONTAINS_STUBS'
+        );
+    }
+    if (Array.isArray(decoded.plugins) && decoded.plugins.some((p) => p && p._pluginScriptStub === true)) {
+        throw backupImportError(
+            'Backup database contains unhydrated plugin script stubs. Your existing database was not replaced.',
+            'BACKUP_DATABASE_CONTAINS_STUBS'
+        );
+    }
 }
 
 // ─── Shared backup import logic ─────────────────────────────────────────────
@@ -4188,13 +4200,15 @@ async function importBackupFromSourceUnguarded(dataSource, restore, { maxBytes =
     let pluginStorageColdFailed = 0;
     if (dbRaw) {
         const migration = {};
-        const dbObj = await decodeDatabaseWithPersistentChatIds(dbRaw, {
+        const decoded = await decodeDatabaseWithPersistentChatIds(dbRaw, {
             createBackup: false,
             migrationResult: migration,
         });
         coldStorageFailed = migration.coldStorageFailed || 0;
         pluginStorageColdFailed = migration.pluginStorageColdFailed || 0;
-        await initChatStoreFromDisk(dbObj);
+        const restoredDb = await initChatStoreFromDisk(decoded);
+        presetLazyStore.resetFromDb(restoredDb);
+        pluginScriptLazyStore.resetFromDb(restoredDb);
     }
 
     try {

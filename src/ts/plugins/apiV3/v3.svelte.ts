@@ -6,7 +6,7 @@ import { buildV3RuntimeTelemetrySnapshot, v3RuntimeTelemetryLogMessage } from ".
 import { addLog } from "src/ts/log";
 import { getCurrentChat, getDatabase, normalizeChat } from "src/ts/storage/database.svelte";
 import { resolveClassicModelId } from "src/ts/process/request/modelPresetBinding";
-import { fetchChatFromServer, saveChatToServer } from "src/ts/storage/chatStorage";
+import { ensureChatHydrated, fetchChatFromServer, saveChatToServer } from "src/ts/storage/chatStorage";
 import { getChatFootprint } from "src/ts/storage/chatFootprint";
 import { SafeLocalPluginStorage, tagWhitelist } from "../pluginSafeClass";
 import { recordOwner, removeOwner, clearOwners } from "../pluginStorageMeta";
@@ -1695,9 +1695,16 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                 throw new Error("No character selected");
             }
 
-            const chat = char.chats[char.chatPage];
+            let chat = char.chats[char.chatPage];
             if(!chat){
                 throw new Error("No active chat found");
+            }
+
+            if(chat._placeholder){
+                chat = await ensureChatHydrated(char.chats, char.chatPage, char.chaId);
+                if(!chat || chat._placeholder){
+                    throw new Error("Active chat is not hydrated");
+                }
             }
 
             if(message){
@@ -1708,15 +1715,16 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
                 });
             }
 
+            let sent = false;
             try {
-                await processSendChat(-1, {});
+                sent = await processSendChat(-1, {});
             } finally {
                 // Plugin API path does not pass through the UI unlock logic,
                 // so release doingChat here on both success and failure.
                 endAllGenerations();
             }
 
-            return true;
+            return sent;
         },
         addPluginChannelListener: (channelName: string, callback: Function) => {
             pluginChannel.set(plugin.name + channelName, callback);
