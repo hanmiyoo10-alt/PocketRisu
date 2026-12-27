@@ -61,6 +61,48 @@ export function messageFingerprint(message: unknown): string {
     return hash64(canon(message));
 }
 
+export type MessageFingerprintMetrics = {
+    fingerprints: string[]
+    canonicalBytes: number
+}
+
+export function utf8ByteLength(text: string): number {
+    let bytes = 0
+    for (let i = 0; i < text.length; i++) {
+        const code = text.charCodeAt(i)
+        if (code < 0x80) {
+            bytes += 1
+        } else if (code < 0x800) {
+            bytes += 2
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+            const low = text.charCodeAt(i + 1)
+            if (low >= 0xdc00 && low <= 0xdfff) {
+                bytes += 4
+                i++
+            } else {
+                bytes += 3
+            }
+        } else {
+            bytes += 3
+        }
+    }
+    return bytes
+}
+
+export function messageFingerprintsWithCanonicalBytes(messages: readonly unknown[]): MessageFingerprintMetrics {
+    const fingerprints = new Array(messages.length)
+    let canonicalBytes = 2 // []
+
+    for (let i = 0; i < messages.length; i++) {
+        const rendered = canon(messages[i])
+        fingerprints[i] = hash64(rendered)
+        canonicalBytes += utf8ByteLength(rendered)
+        if (i > 0) canonicalBytes += 1 // comma
+    }
+
+    return { fingerprints, canonicalBytes }
+}
+
 export function messageFingerprints(messages: readonly unknown[]): string[] {
     const out = new Array(messages.length);
     for (let i = 0; i < messages.length; i++) out[i] = messageFingerprint(messages[i]);
