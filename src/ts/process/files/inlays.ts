@@ -411,12 +411,14 @@ function getSafeCharacterName(name: unknown, fallbackId: string, index: number):
 // ── Public API ──
 
 export async function postInlayAsset(img: { name: string, data: Uint8Array }) {
-    const extention = img.name.split('.').at(-1)
-    const imgObj = new Image()
-
+    const extention = img.name.split('.').at(-1)?.toLowerCase() ?? ''
     if (inlayImageExts.includes(extention)) {
-        imgObj.src = URL.createObjectURL(new Blob([asBuffer(img.data)], { type: `image/${extention}` }))
-        return await writeInlayImage(imgObj, { name: img.name, ext: extention })
+        const src = URL.createObjectURL(new Blob([asBuffer(img.data)], { type: `image/${extention}` }))
+        try {
+            return await writeInlayImageFromSrc(src, img.name)
+        } finally {
+            URL.revokeObjectURL(src)
+        }
     }
 
     if (inlayAudioExts.includes(extention)) {
@@ -445,7 +447,7 @@ export async function writeInlayImage(imgObj: HTMLImageElement, arg: { name?: st
         throw new Error('Canvas 2D context is unavailable')
     }
     await new Promise((resolve, reject) => {
-        imgObj.onload = () => {
+        const draw = () => {
             // A throw inside this callback would otherwise leave the promise pending forever.
             try {
                 drawHeight = imgObj.height
@@ -464,6 +466,27 @@ export async function writeInlayImage(imgObj: HTMLImageElement, arg: { name?: st
             } catch (error) {
                 reject(error)
             }
+        }
+        if (imgObj.complete && (imgObj.currentSrc || imgObj.src)) {
+            if (imgObj.naturalWidth > 0) draw()
+            else reject(new Error('Failed to decode inlay image data'))
+            return
+        }
+        const prevOnLoad = imgObj.onload
+        const prevOnError = imgObj.onerror
+        const cleanup = () => {
+            imgObj.onload = prevOnLoad
+            imgObj.onerror = prevOnError
+        }
+        imgObj.onload = (ev) => {
+            cleanup()
+            prevOnLoad?.call(imgObj, ev)
+            draw()
+        }
+        imgObj.onerror = (...args) => {
+            cleanup()
+            prevOnError?.call(imgObj, ...args)
+            reject(new Error('Failed to decode inlay image data'))
         }
     })
     const db = getDatabase()
@@ -547,6 +570,13 @@ export async function getInlayAsset(id: string) {
         await getInlayInfoStorage().setItem(id, buildInlayExplorerInfo(toCoreInlayAsset(img)))
     }
     return { ...toCoreInlayAsset(img), data }
+}
+
+// Keep the additional metadata read off the chat rendering path.
+export async function getInlayAssetForPlugin(id: string) {
+    const [asset, meta] = await Promise.all([getInlayAsset(id), getInlayMeta(id)])
+    if (!asset || !(meta?.createdAt > 0)) return asset
+    return { ...asset, created: meta.createdAt }
 }
 
 // Returns with Blob
@@ -805,15 +835,16 @@ export async function reencodeImage(img: Uint8Array) {
     if (getImageType(img) === 'PNG') return img
     const canvas = document.createElement('canvas')
     const imgObj = new Image()
-    imgObj.src = URL.createObjectURL(new Blob([asBuffer(img)], { type: `image/png` }))
-    await imgObj.decode()
-    let drawHeight = imgObj.height
-    let drawWidth = imgObj.width
-    canvas.width = drawWidth
-    canvas.height = drawHeight
-    const ctx = canvas.getContext('2d')
-    ctx.drawImage(imgObj, 0, 0, drawWidth, drawHeight)
-    const b64 = canvas.toDataURL('image/png').split(',')[1]
-    const b = Buffer.from(b64, 'base64')
-    return b
+    const src = URL.createObjectURL(new Blob([asBuffer(img)], { type: 'image/png' }))
+    try {
+        imgObj.src = src
+        await imgObj.decode()
+        canvas.width = imgObj.width
+        canvas.height = imgObj.height
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(imgObj, 0, 0, imgObj.width, imgObj.height)
+        return Buffer.from(canvas.toDataURL('image/png').split(',')[1], 'base64')
+    } finally {
+        URL.revokeObjectURL(src)
+    }
 }

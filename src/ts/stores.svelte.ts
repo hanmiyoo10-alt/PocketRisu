@@ -1,3 +1,4 @@
+import type { BodyInterceptor } from "./process/request/bodyInterceptors"
 import { get, writable } from "svelte/store";
 import { untrack } from "svelte";
 import { MEMORY_PRESET_DEFAULT, MEMORY_PRESET_OFF, getMemoryPreset, resolveMemoryPresetId, setChatMemoryPreset } from './process/memory/memoryPresets'
@@ -103,6 +104,7 @@ export const BotSubmenuIndex = writable(0)
 export const PromptPresetSubmenuIndex = writable(0)
 /** One-shot: open the prompt preset page directly in its editor (settings search deep link). */
 export const PromptPresetEditorOpen = writable(false)
+export const MemorySubmenuIndex = writable(0)
 export const OtherBotsSubmenuIndex = writable(1)
 export const InlayGallerySubmenuIndex = writable(0)
 // List-view tab of the Model Preset page (Presets / API keys / Options).
@@ -263,10 +265,7 @@ export const additionalFloatingActionButtons = $state([] as MenuDef[])
 export const additionalHamburgerMenu = $state([] as MenuDef[])
 export const additionalChatMenu = $state([] as MenuDef[])
 export const chatPanelStore = $state([] as ChatPanelDef[])
-export const bodyIntercepterStore = $state([] as {
-    id: string,
-    callback: (body: any, type: string) => Promise<any>
-}[])
+export const bodyIntercepterStore = $state([] as BodyInterceptor[])
 export const popupStore = $state({
     children: null as null | import("svelte").Snippet,
     mouseX: 0,

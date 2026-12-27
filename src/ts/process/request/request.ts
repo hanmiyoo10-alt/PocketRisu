@@ -3,7 +3,7 @@ import { language } from "../../../lang";
 import { globalFetch, fetchNative } from "../../globalApi.svelte";
 import { getModelInfo, LLMFlags, LLMFormat, type LLMModel } from "../../model/modellist";
 import { risuChatParser, risuEscape, risuUnescape } from "../../parser/parser.svelte";
-import { pluginProcess, pluginV2 } from "../../plugins/plugins.svelte";
+import { pluginProcess, pluginV2, type PluginV2ProviderResult } from "../../plugins/plugins.svelte";
 import { getCurrentCharacter, getCurrentChat, getDatabase, type character, type MessageGenerationInfo } from "../../storage/database.svelte";
 import { tokenizeNum, encodeWithTokenizer } from "../../tokenizer";
 import { v4 as uuidv4 } from "uuid";
@@ -20,7 +20,7 @@ import { runTrigger } from "../triggers";
 import { requestClaude } from './anthropic';
 import { requestGoogleCloudVertex } from './google';
 import { requestOpenAI, requestOpenAILegacyInstruct, requestOpenAIResponseAPI } from "./openAI/requests";
-import { applyParameters, collectStreamingText, type ModelModeExtended } from './shared';
+import { applyParameters, collectStreamingReply, type ModelModeExtended } from './shared';
 import {
     sendChatRequest, streamChatRequest, previewChatRequest,
     sendAnthropicChatRequest, streamAnthropicChatRequest, previewAnthropicChatRequest,
@@ -35,6 +35,8 @@ import { formatReasoningParts } from "src/ts/preset/adapter/reasoning";
 import { TOOL_CAPABLE_ADAPTER_KINDS, type AdapterKind, type ModelPreset } from "src/ts/preset/types";
 import { resolveWireModelId } from "src/ts/preset/adapter/wireInvariants";
 import { pumpPresetStream } from "./presetStreamPump";
+import { withPresetInterceptors } from "./bodyInterceptors";
+import { bodyIntercepterStore } from "../../stores.svelte";
 import { makeJobFetch, ModelJobBusyError, ModelJobConnectionLostError } from "./jobFetch";
 import { toLogSource, toRequestKind } from "./logSource";
 import { resolveChatModelBinding, classicModelIdFor, buildModelPresetCredential, applyPromptPresetParams, presetSupportsVision } from "./modelPresetBinding";
@@ -107,6 +109,7 @@ export interface RequestDataArgumentExtended extends requestDataArgument{
 }
 
 export type requestDataResponse = {
+    finishReason?: string
     type: 'success'|'fail'
     result: string
     noRetry?: boolean,
@@ -159,7 +162,6 @@ export async function requestChatData(arg:requestDataArgument, model:ModelModeEx
 
     for(let fallbackIndex=0;fallbackIndex<fallBackModels.length;fallbackIndex++){
         let trys = 0
-        arg.formated = safeStructuredClone(originalFormated)
 
         if(fallbackIndex !== 0 && !fallBackModels[fallbackIndex]){
             continue
@@ -174,6 +176,9 @@ export async function requestChatData(arg:requestDataArgument, model:ModelModeEx
                 }
             }
     
+            // Replacers and triggers can mutate even nested message fields.
+            // Every retry and fallback must start from the unmodified prompt.
+            arg.formated = safeStructuredClone(originalFormated)
             if(pluginV2.replacerbeforeRequest.size > 0){
                 for(const replacer of pluginV2.replacerbeforeRequest){
                     arg.formated = await replacer(arg.formated, model)
@@ -190,12 +195,14 @@ export async function requestChatData(arg:requestDataArgument, model:ModelModeEx
                         displayData: JSON.stringify(arg.formated)
                     })
         
-                    const got = JSON.parse(d.displayData)
-                    if(!got || !Array.isArray(got)){
-                        throw new Error('Invalid return')
+                    if(d){
+                        const got = JSON.parse(d.displayData)
+                        if(!got || !Array.isArray(got)){
+                            throw new Error('Invalid return')
+                        }
+                        arg.formated = got
+                        console.log('Trigger time', performance.now() - perf)
                     }
-                    arg.formated = got
-                    console.log('Trigger time', performance.now() - perf)
                 }
             }
             catch(e){
@@ -779,6 +786,9 @@ async function requestModelPreset(arg:RequestDataArgumentExtended, preset:ModelP
             maxContext: arg.generationInfo?.maxContext,
             jobKind: arg.realChatId ? 'main' : 'aux',
             streaming: resolvePresetStreaming(preset, arg),
+            escapeOutput: arg.escape === true,
+            decoupledStreaming: preset.decoupledStreaming === true,
+            isContinue: arg.continue === true,
             timeoutMs: (getDatabase().localNetworkTimeoutSec ?? 600) * 1000,
             fallbackFetch: proxiedFetch,
         })
@@ -793,7 +803,7 @@ async function requestModelPreset(arg:RequestDataArgumentExtended, preset:ModelP
     // scope: it rides proxiedFetch directly, and admitting it would let a
     // cachedContents call land where the chat request's usage belongs.
     if (useServerJob) logScope.setRoute('job')
-    const fetchImpl = logScope.wrap(transportFetch)
+    const fetchImpl = withPresetInterceptors(logScope.wrap(transportFetch), preset.profileSnapshot, bodyIntercepterStore)
 
     // Vision gate: send attached images when the adapter implements image wire AND
     // either the profile declares the 'vision' capability OR the user opted in via
@@ -863,11 +873,7 @@ async function requestModelPreset(arg:RequestDataArgumentExtended, preset:ModelP
     else if (preset.keepFirstSystemPrompt) presetFlags.push(LLMFlags.hasFirstSystemPrompt)
     if (preset.alternateRole) presetFlags.push(LLMFlags.requiresAlternateRole)
     if (preset.startWithUserInput) presetFlags.push(LLMFlags.mustStartWithUserInput)
-    // reformater mutates its input in place (requiresAlternateRole appends merged
-    // content onto the first message of a run). The preset path returns before the
-    // classic clone at ~405, and the retry loop (while(true)) only re-clones per
-    // fallback model, so mutating arg.formated directly would re-merge on every retry
-    // (A,B → A\nB → A\nB\nB). Clone first, matching the classic path's safeStructuredClone.
+    // Keep the preset formatter isolated from caller-owned messages, as on the classic path.
     // Also guarded: reformater runs outside the request try below, so a throw returns
     // a graceful fail instead of propagating (mirrors the previewBody/request catches).
     try {
@@ -918,11 +924,11 @@ async function requestModelPreset(arg:RequestDataArgumentExtended, preset:ModelP
         // streaming tool_call assembly is a later stage. Status is NOT reported
         // for the tool path in v1 (it bypasses the pump); see the toast infra note.
         if (tools) {
-            const { result, toolsExecuted } = await runModelPresetToolLoop(arg, preset, kind, credential, fetchImpl, messages, tools, abortSignal)
+            const { result, toolsExecuted, finishReason } = await runModelPresetToolLoop(arg, preset, kind, credential, fetchImpl, messages, tools, abortSignal)
             // The tool loop issues one request per turn; each is its own log
             // entry and all of them flush together here.
             void logScope.close()
-            return { type: 'success', result, model: wireModel, modelLabel: preset.name, toolExecuted: toolsExecuted }
+            return { type: 'success', result, model: wireModel, modelLabel: preset.name, toolExecuted: toolsExecuted, finishReason }
         }
 
         const useStreaming = resolvePresetStreaming(preset, arg)
@@ -990,8 +996,8 @@ async function requestModelPreset(arg:RequestDataArgumentExtended, preset:ModelP
             // sendModelPreset return byte-for-byte — the chat renderer paints it
             // once instead of token-by-token.
             if(preset.decoupledStreaming){
-                const text = await collectStreamingText(stream)
-                return { type: 'success', result: text, model: wireModel, modelLabel: preset.name }
+                const { text, finishReason } = await collectStreamingReply(stream)
+                return { type: 'success', result: text, finishReason, model: wireModel, modelLabel: preset.name }
             }
             // endStatus fires from the pump's onFinish once the consumer drains
             // the stream — NOT here, because the stream outlives this return.
@@ -1015,7 +1021,7 @@ async function requestModelPreset(arg:RequestDataArgumentExtended, preset:ModelP
                 })
             })
         }
-        return { type: 'success', result: formatPresetReasoning(response.reasoning) + response.text, model: wireModel, modelLabel: preset.name }
+        return { type: 'success', result: formatPresetReasoning(response.reasoning) + response.text, finishReason: response.finishReason, model: wireModel, modelLabel: preset.name }
     } catch (err) {
         console.error('[ModelPreset] request failed', describeModelPresetError(err))
         // A throw before the stream started (or instead of it) means onFinish
@@ -1088,9 +1094,10 @@ async function runModelPresetToolLoop(
     messages: AdapterChatMessage[],
     tools: AdapterToolDef[],
     abortSignal: AbortSignal | null,
-): Promise<{ result: string; toolsExecuted: boolean }> {
+): Promise<{ result: string; toolsExecuted: boolean; finishReason?: string }> {
     // Tracks whether any tool actually ran, so the caller can block outer
     // success-path retries that would otherwise re-execute side-effecting tools.
+    let finishReason: string | undefined
     let toolsExecuted = false
     const result = await runToolLoop(messages, {
         maxSteps: MODEL_PRESET_MAX_TOOL_STEPS,
@@ -1105,7 +1112,10 @@ async function runModelPresetToolLoop(
                 anthropicCache1h: getDatabase().claude1HourCaching === true,
             },
             credential,
-        ),
+        ).then(response => {
+            finishReason = response.finishReason
+            return response
+        }),
         executeTool: async (call) => {
             toolsExecuted = true
             const executed = await executeModelPresetTool(arg, call)
@@ -1127,7 +1137,7 @@ async function runModelPresetToolLoop(
             return { text: executed.text, encoded }
         },
     })
-    return { result, toolsExecuted }
+    return { result, toolsExecuted, finishReason }
 }
 
 async function executeModelPresetTool(
@@ -1542,7 +1552,7 @@ async function requestPlugin(arg:RequestDataArgumentExtended):Promise<requestDat
             frequency_penalty: (db.frequencyPenalty / 100)
         }
         providerArgForLog = providerArg
-        const d = v2Function ? (await v2Function(providerArg as any, arg.abortSignal)) : await pluginProcess(providerArg)
+        const d: PluginV2ProviderResult = v2Function ? (await v2Function(providerArg as any, arg.abortSignal)) : await pluginProcess(providerArg)
     
         if(!d){
             writeLog(model, providerArg, language.errors.unknownModel, false, false)
@@ -1558,6 +1568,7 @@ async function requestPlugin(arg:RequestDataArgumentExtended):Promise<requestDat
             return {
                 type: 'fail',
                 result: content,
+                noRetry: d.noRetry === true,
                 model: responseModel
             }
         }

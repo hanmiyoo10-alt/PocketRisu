@@ -13,7 +13,7 @@
     import { showRealmInfoStore, importCharacterProcess } from './ts/characterCards';
     import { importPreset, getDatabase, setDatabase } from './ts/storage/database.svelte';
     import { readModule } from './ts/process/modules';
-    import { notifySuccess } from './ts/alert';
+    import { notifyError, notifySuccess } from './ts/alert';
     import { language } from './lang';
     import SavePopupIconComp from './lib/Others/SavePopupIcon.svelte';
     import Botpreset from './lib/Setting/botpreset.svelte';
@@ -92,11 +92,14 @@
         await importPreset({ name: file.name, data })
         notifySuccess(language.successImport)
     } else if (name.endsWith('.risum')) {
-        const data = new Uint8Array(await file.arrayBuffer())
-        const module = await readModule(Buffer.from(data))
-        const db = getDatabase()
-        db.modules.push(module)
-        notifySuccess(language.successImport)
+        try {
+            const module = await readModule(file)
+            if (!module) return
+            getDatabase().modules.push(module)
+            notifySuccess(language.successImport)
+        } catch (error) {
+            notifyError(error, { description: file.name, source: 'module-import' })
+        }
     } else {
         await importCharacterProcess({
             name: file.name,
@@ -221,13 +224,19 @@
 
             <span class="text-sm mt-2 text-textcolor2">{LoadingStatusState.text}</span>
         </div>
-    {:else if $settingsOpen}
+    {:else if $settingsOpen && !$MobileGUI}
         <Settings />
     {:else if $MobileGUI}
         <div class="w-full h-full flex flex-col">
             <MobileHeader />
-            <MobileBody />
-            <MobileFooter />
+            {#if $settingsOpen}
+                <div class="w-full flex-1 min-h-0">
+                    <Settings />
+                </div>
+            {:else}
+                <MobileBody />
+                <MobileFooter />
+            {/if}
         </div>
     {:else}
         {#if (!$DynamicGUI)}

@@ -19,11 +19,10 @@
     import FolderedList, { type FolderedItemPlacement } from "src/lib/UI/FolderedList.svelte";
     import { ArrowLeftIcon, HardDriveUploadIcon, PlusIcon, StarIcon } from "@lucide/svelte";
     import { alertConfirm, alertError, notifyError, notifySuccess } from "src/ts/alert";
-    import { DBState, selectedCharID } from 'src/ts/stores.svelte';
+    import { DBState, MemorySubmenuIndex, selectedCharID } from 'src/ts/stores.svelte';
     import { downloadFile, requestImmediateSave } from "src/ts/globalApi.svelte";
     import { selectSingleFile } from "src/ts/util";
-    import { tokenizePreset } from "src/ts/process/prompt";
-    import { getCharToken } from "src/ts/tokenizer";
+    import { estimateHypaV3MaxMemoryRatio } from "src/ts/process/promptOverhead";
     import { MEMORY_PRESET_OFF, createMemoryPreset, syncMemoryMirror } from "src/ts/process/memory/memoryPresets";
     import { onDestroy, untrack } from "svelte";
     import { v4 } from "uuid";
@@ -32,8 +31,6 @@
     // editor in place. Editing and "default" are separate: the default preset
     // is what chats on 'Default' run with, the edited one is just open.
     let editingId = $state<string | null>(null)
-    // 0 = presets, 1 = embedding (app-wide, shared by every preset)
-    let tab = $state(0)
 
     const presets = $derived(DBState.db.memoryPresets ?? [])
     const folders = $derived(DBState.db.memoryPresetFolders ?? [])
@@ -158,19 +155,6 @@
         })
     })
 
-    async function getMaxMemoryRatio(): Promise<number> {
-        const char = DBState.db.characters[$selectedCharID]
-        const maxContext = DBState.db.maxContext
-        if (!char || maxContext === 0) return 0
-        const promptTemplateToken = await tokenizePreset(DBState.db.promptTemplate)
-        const charToken = await getCharToken(char)
-        const maxLoreToken = char.loreSettings?.tokenBudget ?? DBState.db.loreBookToken
-        const maxResponse = DBState.db.maxResponse
-        const requiredToken = promptTemplateToken + charToken.persistant + Math.min(charToken.dynamic, maxLoreToken) + maxResponse * 3
-        const maxMemoryRatio = Math.max((maxContext - requiredToken) / maxContext, 0)
-        return parseFloat(maxMemoryRatio.toFixed(2))
-    }
-
     onDestroy(() => {
         syncMemoryMirror(DBState.db)
     })
@@ -197,10 +181,10 @@
             { label: language.presets, value: 0 },
             { label: language.embedding, value: 1 },
         ]}
-        bind:selected={tab}
+        bind:selected={$MemorySubmenuIndex}
     />
 
-{#if tab === 1}
+{#if $MemorySubmenuIndex === 1}
     <div class="[&>*:first-child]:border-t-0">
     <SettingRowLayout item={field('embedding', language.embedding, 'embedding')}>
         {#snippet control()}
@@ -350,13 +334,28 @@
                 <SettingFieldLabel label={language.reSummarizationPrompt} helpKey="reSummarizationPrompt" />
                 <TextAreaInput className="mt-2" placeholder={language.hypaV3Settings.supaMemoryPromptPlaceHolder} bind:value={settings.reSummarizationPrompt} />
             </div>
-            {#await getMaxMemoryRatio() then maxMemoryRatio}
-            <SettingRowLayout item={field('maxRatio', language.hypaV3Settings.maxMemoryTokensRatioLabel)}>
-                {#snippet control()}<NumberInput className="w-24" size="sm" padding disabled value={maxMemoryRatio} />{/snippet}
-            </SettingRowLayout>
-            {:catch error}
-            <div class="py-3 border-t border-darkborderc text-sm text-red-400">{language.hypaV3Settings.maxMemoryTokensRatioError}</div>
-            {/await}
+            {#if DBState.db.characters?.[$selectedCharID]}
+                {#await estimateHypaV3MaxMemoryRatio(settings.queryChatCount) then estimate}
+                    <SettingRowLayout item={field('maxRatio', language.hypaV3Settings.maxMemoryTokensRatioLabel, 'hypaV3MaxMemoryTokensRatio')}>
+                        {#snippet control()}<NumberInput className="w-24" size="sm" padding disabled value={Number(estimate.maxMemoryRatio.toFixed(2))} />{/snippet}
+                    </SettingRowLayout>
+                    <ShAccordion name={language.hypaV3Settings.overheadBreakdownLabel} variant="card">
+                        {@const maxContext = DBState.db.maxContext}
+                        <dl class="grid grid-cols-2 gap-x-4 gap-y-1 break-words text-sm text-textcolor2">
+                            {#each estimate.items.filter(item => item.tokens > 0) as item}
+                                <dt>{language.hypaV3Settings.overheadItems[item.key]}</dt>
+                                <dd class="text-right">{item.tokens}{#if maxContext > 0} ({(item.tokens / maxContext * 100).toFixed(1)}%){/if}</dd>
+                            {/each}
+                            <dt class="font-bold">{language.hypaV3Settings.overheadTotalLabel}</dt>
+                            <dd class="text-right font-bold">{estimate.total}{#if maxContext > 0} ({(estimate.total / maxContext * 100).toFixed(1)}%){/if}</dd>
+                        </dl>
+                    </ShAccordion>
+                {:catch}
+                    <div class="py-3 border-t border-darkborderc text-sm text-red-400">{language.hypaV3Settings.maxMemoryTokensRatioError}</div>
+                {/await}
+            {:else}
+                <div class="py-3 text-sm text-textcolor2">{language.hypaV3Settings.maxMemoryTokensRatioNoCharacter}</div>
+            {/if}
             <SettingRowLayout item={field('memoryRatio', language.hypaV3Settings.memoryTokensRatioLabel, 'hypaV3MemoryTokensRatio')} wideControl>
                 {#snippet control()}{@render ratioSlider(settings.memoryTokensRatio, 1, (v) => settings.memoryTokensRatio = v)}{/snippet}
             </SettingRowLayout>

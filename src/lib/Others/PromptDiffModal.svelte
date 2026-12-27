@@ -1,4 +1,6 @@
 <script lang="ts">
+    import { Dialog } from "bits-ui"
+    import { language } from "src/lang"
     import { XIcon } from "@lucide/svelte"
     import { getDatabase, type PromptDiffPrefs } from "../../ts/storage/database.svelte"
     import type { PromptItem, PromptItemPlain, PromptItemChatML, PromptItemTyped, PromptItemAuthorNote, PromptItemChat } from "src/ts/process/prompt.ts";
@@ -358,12 +360,11 @@
             item.type === 'chat'
         
         const db = getDatabase()
-        const formated = safeStructuredClone(db.botPresets[id].promptTemplate)
+        // Legacy presets may have no template. Read only the fields used by the comparison.
+        const template = db.botPresets[id].promptTemplate ?? []
         const cards: PromptCard[] = []
 
-        for(let i=0;i<formated.length;i++){
-            const item = formated[i]
-
+        for (const item of template) {
             switch (true) {
                 case isPromptItemPlain(item):{
                     cards.push({
@@ -1581,7 +1582,9 @@
 {/snippet}
 
 
-<div class="absolute inset-0 z-50 bg-black bg-black/60 flex justify-center items-center p-4">
+<Dialog.Root open={true} onOpenChange={open => { if (!open) handleClose() }}>
+<Dialog.Content class="absolute inset-0 z-50 bg-black bg-black/60 flex justify-center items-center p-4" interactOutsideBehavior="ignore">
+  <Dialog.Title class="sr-only">{language.showPromptComparison}</Dialog.Title>
   <div class="bg-darkbg rounded-md w-full max-w-4xl max-h-full overflow-hidden flex flex-col">
     
     <div class="flex items-center justify-between px-4 py-3 border-b border-darkborderc">
@@ -1597,7 +1600,7 @@
         {/if}
       </div>
 
-      <button class="text-textcolor2 hover:text-primary" onclick={(e) => {handleClose()}}>
+      <button aria-label={language.close} class="text-textcolor2 hover:text-primary" onclick={handleClose}>
         <XIcon size={20}/>
       </button>
     </div>
@@ -1611,7 +1614,7 @@
           <div class="flex items-center justify-between mb-3 text-xs text-textcolor2">
             {@render renderCounts(cardDiffResult.counts)}
             <div class="text-xs text-textcolor2 flex items-center gap-2 flex-wrap">
-              <span class="text-textcolor2">Cards changed:</span>
+              <span class="text-textcolor2">{language.promptDiffCardsChanged}</span>
               <span class="text-textcolor">{cardChangedTotal}</span>
               <span class="text-textcolor2/60">/</span>
               <span class="text-textcolor2">compared {cardDiffResult.parts.length}</span>
@@ -1655,7 +1658,7 @@
                 <!-- body -->
                 <div class="mt-2 border-t border-darkborderc pt-2 font-mono text-sm leading-5">
                   {#if bodyParts.length === 0}
-                    <div class="text-textcolor2 italic">No body content</div>
+                    <div class="text-textcolor2 italic">{language.promptDiffNoBodyContent}</div>
                   {:else}
                     {@const segments = buildSegments(bodyParts, { showOnlyChanges, contextRadius, scope: `card-${idx}`, expandedRanges })}
                     {#each segments as seg, sIdx (sIdx)}
@@ -1766,7 +1769,7 @@
             {/each}
           </div>
         {:else}
-          <div class="text-textcolor2 text-sm">No diff computed yet.</div>
+          <div class="text-textcolor2 text-sm">{language.promptDiffNotComputedYet}</div>
         {/if}
       {:else}<!-- raw view -->
         {#if currentFlatResult}
@@ -1777,7 +1780,7 @@
             <div class="flex items-center justify-center py-10">
               <div class="flex items-center gap-2 px-3 py-2 rounded-lg border border-darkborderc bg-black/30 text-textcolor2">
                 <span class="inline-block w-2 h-2 rounded-full bg-green-500/70"></span>
-                <span class="text-sm">No changes</span>
+                <span class="text-sm">{language.promptDiffNoChanges}</span>
               </div>
             </div>
           {:else if viewStyle === 'unified' || isFlatText}
@@ -1833,10 +1836,11 @@
             </div>
           {/if}
         {:else}
-          <div class="text-textcolor2 text-sm">No diff computed yet.</div>
+          <div class="text-textcolor2 text-sm">{language.promptDiffNotComputedYet}</div>
         {/if}
       {/if}
     </div>
 
   </div>
-</div>
+</Dialog.Content>
+</Dialog.Root>
