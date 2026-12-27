@@ -610,7 +610,9 @@ export function characterFormatUpdate(indexOrCharacter:number|character, arg:{
     if(checkNullish(cha.customscript)){
         cha.customscript = []
     }
-    cha.lastInteraction = Date.now()
+    if(arg.updateInteraction){
+        cha.nodeOnlyLastOpenedAt = Date.now()
+    }
     if(typeof(indexOrCharacter) === 'number'){
         setCharacterByIndex(indexOrCharacter, cha)
     }
@@ -758,7 +760,7 @@ export async function addCharacter(arg:{
 } = {}){
     MobileGUIStack.set(100)
     const reseter = arg.reseter ?? (() => {})
-    const r = await alertAddCharacter()
+    const { choice: r, files } = await alertAddCharacter()
     if(r === 'importFromRealm'){
         deselectCharacter()
         OpenRealmStore.set(true)
@@ -771,22 +773,23 @@ export async function addCharacter(arg:{
         return
     }
     reseter();
+    const before = getDatabase().characters.length
     switch(r){
         case 'createfromScratch':
             createNewCharacter()
             break
         case 'importCharacter':
-            await importCharacter()
+            await importCharacter(files)
             break
         case 'importPackage':
-            await importCharacterPackage()
+            await importCharacterPackage(files?.[0])
             break
         default:
             MobileGUIStack.set(1)
             return
     }
     let db = getDatabase()
-    if(db.characters[db.characters.length-1]){
+    if(db.characters.length > before){
         changeChar(db.characters.length-1)
     }
     MobileGUIStack.set(1)

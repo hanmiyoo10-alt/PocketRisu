@@ -1,11 +1,14 @@
 'use strict';
 
 const { parentPort } = require('worker_threads');
-const { encodeRisuSaveLegacy } = require('./utils.cjs');
+const { encodeDatabase } = require('./utils.cjs');
 
-parentPort.once('message', (value) => {
+parentPort.once('message', (payload) => {
     try {
-        const encoded = encodeRisuSaveLegacy(value);
+        const isEnvelope = payload && typeof payload === 'object' && Object.prototype.hasOwnProperty.call(payload, 'fullDb');
+        const fullDb = isEnvelope ? payload.fullDb : payload;
+        const saveKV = isEnvelope ? payload.saveKV : null;
+        const encoded = encodeDatabase(fullDb, saveKV);
 
         parentPort.postMessage({
             ok: true,

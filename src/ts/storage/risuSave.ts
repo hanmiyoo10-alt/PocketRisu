@@ -1,3 +1,4 @@
+import { attachSplitChats } from "../../../server/node/splitChats.mjs";
 import { Packr, Unpackr, decode } from "msgpackr/index-no-eval";
 import * as fflate from "fflate";
 import { createBotPresetTemplate, getDatabase, type Database } from "./database.svelte";
@@ -90,7 +91,7 @@ enum RisuSaveType {
     PLUGINS = 9,
     LOADOUTS = 10,
     PLUGIN_STORAGE = 11,
-    /** Reserved: upstream SaveKV namespace block, never written by PocketRisu */
+    /** Preserved server-side and in backups, outside the reactive database. */
     KV = 12,
 }
 
@@ -419,6 +420,7 @@ export class RisuSaveDecoder {
     }[] = []
     async decode(data: Uint8Array): Promise<Database> {
         console.log('Decoding RisuSave data');
+        const chatRecords = [];
         let offset = magicRisuSaveHeader.length;
         //@ts-expect-error Database has required fields, but we initialize empty and populate incrementally during decode
         let db:Database = {}
@@ -508,6 +510,9 @@ export class RisuSaveDecoder {
                     }
                     break;
                 }
+                case RisuSaveType.CHAT:
+                    chatRecords.push(JSON.parse(this.blocks[key].content));
+                    break;
                 case RisuSaveType.CHARACTER_WITH_CHAT:
                 case RisuSaveType.CHARACTER_WITHOUT_CHAT:{
                     db.characters ??= [];
@@ -587,6 +592,7 @@ export class RisuSaveDecoder {
                 }
             }
         }
+        attachSplitChats(db.characters ??= [], chatRecords);
         //to fix botpreset bugs
         if(!Array.isArray(db.botPresets) || db.botPresets.length === 0){
             db.botPresets = [createBotPresetTemplate()]
@@ -1335,7 +1341,9 @@ export class RisuSavePatcher {
 
         if (toSave.botPreset) {
             const normBotPresets = normalizeJSON(curBotPresets) ?? []
-            const ops = diffArrayWithIdGuard(compare, '/botPresets', lastBotPresets, normBotPresets, 'id')
+            const ops = Object.hasOwn(this.lastSyncedDb, 'botPresets')
+                ? diffArrayWithIdGuard(compare, '/botPresets', lastBotPresets, normBotPresets, 'id')
+                : [{ op: 'add', path: '/botPresets', value: normBotPresets }]
             for (const op of ops) patch.push(op)
             this.hashBlocks['botPresets'] = calculateHash(normBotPresets);
             this.lastSyncedDb.botPresets = normBotPresets;
@@ -1349,7 +1357,7 @@ export class RisuSavePatcher {
             // module should pay normalize + protocol hash + diff.
             const lastModulesArr: any[] = Array.isArray(lastModules) ? lastModules : []
             const curModulesArr: any[] = Array.isArray(curModules) ? curModules : []
-            let structural = lastModulesArr.length !== curModulesArr.length
+            let structural = !Array.isArray(lastModules) || lastModulesArr.length !== curModulesArr.length
             if (!structural) {
                 const lastModIds = lastModulesArr.map((m: any) => m?.id)
                 const curModIds = curModulesArr.map((m: any) => m?.id)
@@ -1365,7 +1373,8 @@ export class RisuSavePatcher {
                 // Structural change → single whole-array replace, exactly like
                 // diffArrayWithIdGuard, and rebuild the per-module baselines.
                 const normModules = normalizeJSON(curModulesArr) ?? []
-                patch.push({ op: 'replace', path: '/modules', value: normModules })
+                const op = Object.hasOwn(this.lastSyncedDb, 'modules') ? 'replace' : 'add'
+                patch.push({ op, path: '/modules', value: normModules })
                 this.hashBlocks['modules'] = calculateHash(normModules);
                 this.lastSyncedDb.modules = normModules;
                 this.lastModuleJsons = new JsonSizeMap();
@@ -1491,12 +1500,12 @@ export class RisuSavePatcher {
             }
         }
 
-        this.lastSyncedDb = {
-            characters: this.lastSyncedDb.characters,
-            botPresets: this.lastSyncedDb.botPresets,
-            modules: this.lastSyncedDb.modules,
-            ...nextRoot
-        }
+        // Older saves may lack an entire block. A synthetic undefined key
+        // has no matching server hash and makes the next patch hash zero.
+        const baseline = this.lastSyncedDb
+        this.lastSyncedDb = { characters: baseline.characters, ...nextRoot }
+        if (Object.hasOwn(baseline, 'botPresets')) this.lastSyncedDb.botPresets = baseline.botPresets
+        if (Object.hasOwn(baseline, 'modules')) this.lastSyncedDb.modules = baseline.modules
 
         return {
             patch,

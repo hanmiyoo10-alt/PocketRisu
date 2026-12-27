@@ -6,6 +6,7 @@ import { endAllGenerations } from '../generationState';
 import { downloadFile } from 'src/ts/globalApi.svelte';
 import { HypaProcesser } from '../memory/hypamemory';
 import { BufferToText as BufferToText, selectMultipleFile } from 'src/ts/util';
+import { notifyError } from 'src/ts/alert';
 import { postInlayAsset } from './inlays';
 
 type sendFileArg = {
@@ -192,6 +193,13 @@ type postFileResultText = {
     type: 'text',
     name: string
 }
+// Only media accepted by both the chat uploader and the server inlay writer.
+const droppableMedia = new Set(['jpg', 'jpeg', 'png', 'webp', 'gif', 'avif', 'wav', 'mp3', 'ogg', 'flac', 'mp4', 'webm'])
+
+export function isChatDropFile(file: Pick<File, 'name'>) {
+    return droppableMedia.has(file.name.split('.').at(-1)?.toLowerCase() ?? '')
+}
+
 export async function postChatFile(query:string|{
     name:string,
     data:Uint8Array
@@ -231,7 +239,7 @@ export async function postChatFile(query:string|{
     const results: postFileResult[] = []
 
     for(const file of files){
-        const extention = file.name.split('.').at(-1)
+        const extention = file.name.split('.').at(-1)?.toLowerCase()
         console.log(extention)
 
         switch(extention){
@@ -287,14 +295,13 @@ export async function postChatFile(query:string|{
             case 'webm':
             case 'mpeg':
             case 'avi':{
-                const postData = await postInlayAsset(file)
-                if(!postData){
-                    continue
+                try {
+                    const postData = await postInlayAsset(file)
+                    if (postData) results.push({ data: postData, type: 'asset' })
+                } catch (error) {
+                    // A single unreadable file must not drop other attachments.
+                    notifyError(error, { description: file.name, source: 'attachment' })
                 }
-                results.push({
-                    data: postData,
-                    type: 'asset'
-                })
                 break
             }
             case 'txt':{
