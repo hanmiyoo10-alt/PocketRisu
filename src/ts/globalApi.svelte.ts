@@ -17,6 +17,7 @@ import { characterURLImport, hubURL } from "./characterCards";
 import { defaultJailbreak, defaultMainPrompt, oldJailbreak, oldMainPrompt } from "./storage/defaultPrompts";
 import { decodeRisuSave, encodeRisuSaveLegacy, findDangerousChatOps, normalizeJSON, RisuSaveEncoder, RisuSavePatcher, type RisuSavePatcherSnapshot, type toSaveType } from "./storage/risuSave";
 import { isHydrating, saveChatToServer, ensureChatHydrated, chatToStub, classifyChat, convertStubsToPlaceholders } from "./storage/chatStorage";
+import { isBotPresetHydrationTransitionActive } from "./storage/botPresetHydration";
 import { AutoStorage } from "./storage/autoStorage";
 import {
     ConflictError,
@@ -925,6 +926,9 @@ export async function saveDb() {
             }
             if (!didInitBotPresetEffect) {
                 didInitBotPresetEffect = true
+                return
+            }
+            if (isBotPresetHydrationTransitionActive()) {
                 return
             }
             changeTracker.botPreset = true
