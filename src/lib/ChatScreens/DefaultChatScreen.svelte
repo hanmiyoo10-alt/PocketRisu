@@ -480,7 +480,7 @@ import { isMobile } from 'src/ts/platform'
 
     async function dehydrateActiveChatInBackground(run: number) {
         if (run !== backgroundChatDehydrateRun) return
-        if (document.visibilityState !== 'hidden' || $doingChat || activeSendOrClaimCount > 0) return
+        if (document.visibilityState !== 'hidden' || $doingChat || activeSendOrClaimCount > 0 || onboardingTarget !== null) return
 
         const selectedChar = $selectedCharID
         const char = DBState.db.characters[selectedChar]
@@ -512,6 +512,7 @@ import { isMobile } from 'src/ts/platform'
             || document.visibilityState !== 'hidden'
             || $doingChat
             || activeSendOrClaimCount > 0
+            || onboardingTarget !== null
             || $selectedCharID !== selectedChar
         ) {
             return
