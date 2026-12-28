@@ -28,6 +28,7 @@ import {
     getDbBackups,
     checkCharOrder
 } from "./globalApi.svelte";
+import { loadRapidCBS } from "./parser/rapidcbs";
 import { registerModelDynamic } from "./model/modellist";
 import { initModelJobRecovery } from "./process/request/jobRecovery";
 import { convertStubsToPlaceholders } from "./storage/chatStorage";
@@ -77,6 +78,7 @@ export async function loadData() {
             } catch (error) {
                 console.warn('[bootstrap] account import status failed:', error)
             }
+            const rapidCBSInit = loadRapidCBS()
             let createdFreshDatabase = false
             {
                 if (location.hostname === 'localhost' || location.hostname === '127.0.0.1') {
@@ -209,6 +211,7 @@ export async function loadData() {
             } catch (err) {
                 console.warn('[bootstrap] boot backup reminder failed:', err)
             }
+            await rapidCBSInit
             loadedStore.set(true)
 
             selectedCharID.set(-1)
